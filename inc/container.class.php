@@ -37,6 +37,10 @@ class PluginFieldsContainer extends CommonDBTM
     use Clonable;
 
     public static $rightname = 'config';
+     /**
+     * Values of the items being added, not stored yet
+     */
+    private static ?WeakMap $pending_values = null;
 
     public static function canCreate(): bool
     {
@@ -2437,7 +2441,7 @@ HTML;
     public static function postItemAdd(CommonDBTM $item)
     {
         PluginFieldsDestinationField::registerCreatedItem($item);
-
+        self::$pending_values?->offsetUnset($item);
         if (array_key_exists('_plugin_fields_data', $item->input)) {
             $container = new self();
             foreach (self::getSubmittedContainersData($item) as $data) {
@@ -2604,6 +2608,15 @@ HTML;
                 $submitted_data[] = $result;
             }
         }
+        if ($item->isNewItem()) {
+            $values_by_container = [];
+            foreach ($submitted_data as $data) {
+                $values_by_container[(int) $data['plugin_fields_containers_id']] = $data;
+            }
+
+            self::$pending_values ??= new WeakMap();
+            self::$pending_values[$item] = $values_by_container;
+        }
 
         if ($submitted_data !== []) {
             $item->input['_plugin_fields_data'] = $submitted_data;
@@ -2612,6 +2625,45 @@ HTML;
         }
 
         return false;
+    }
+  
+    /**
+     * Values by container of an item being added
+     * or null if the item is not being added
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    private static function getPendingEntry(CommonDBTM $item): ?array
+    {
+        if (!self::$pending_values instanceof WeakMap || $item->isNewItem()) {
+            return null;
+        }
+
+        foreach (self::$pending_values as $added_item => $values) {
+            if ($added_item::class === $item::class && (int) $added_item->getID() === (int) $item->getID()) {
+                return $values;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the item is being added
+     */
+    private static function isBeingAdded(CommonDBTM $item): bool
+    {
+        return self::getPendingEntry($item) !== null;
+    }
+
+    /**
+     * Container values of an item being added, not stored yet
+     *
+     * @return array<string, mixed>
+     */
+    private static function getPendingValues(CommonDBTM $item, int $c_id): array
+    {
+        return self::getPendingEntry($item)[$c_id] ?? [];
     }
 
     /**
@@ -2647,7 +2699,7 @@ HTML;
 
         //nothing submitted for this container in this request (e.g. untouched Tab)
         //tab containers can't be filled before the item exists, so skip on creation
-        if ($item->isNewItem() && $loc_c->fields['type'] !== 'dom') {
+        if (($item->isNewItem() || self::isBeingAdded($item)) && $loc_c->fields['type'] !== 'dom') {
             return [];
         }
 
@@ -2680,6 +2732,8 @@ HTML;
             $obj       = $dbu->getItemForItemtype($classname);
             if ($obj !== false && $obj->getFromDBByCrit(['items_id' => $item->getID()])) {
                 $data += $obj->fields;
+            } else {
+                $data += self::getPendingValues($item, $c_id);
             }
         }
 
